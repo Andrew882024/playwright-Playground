@@ -1,1 +1,1 @@
-"""Multithreaded Instagram post AI analysis via Redis queues (see contract/contract.md)."""
+"""Concurrent Gemini analysis of Instagram posts (thread pool; see contract/contract.md)."""

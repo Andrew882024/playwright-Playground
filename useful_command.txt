@@ -10,4 +10,4 @@ uvicorn app.main:app --reload --port 8001
 
 
 
-python app/ai_analyze_service_mutithread/ai_analyze_mt.py
+python app/ai_analyze_service_mutithread/ai_analyze.py

@@ -7,4 +7,4 @@ It works well functionally, but it is running to slow, mainly because of 2 reaso
     //about problem 1 we can use message queue.
 
 To solve those problem:
-    I want to solve the problem 2 since it is the main bottle neck. I plan to use mutithreading and redis message queue to sole this problem.
+    I want to solve the problem 2 since it is the main bottle neck. I use mutithreading to solve this problem: ai_analyze_service_mutithread runs Gemini calls in a thread pool (8 workers by default). No redis; the db (ai_analyzed flag) is the queue.
