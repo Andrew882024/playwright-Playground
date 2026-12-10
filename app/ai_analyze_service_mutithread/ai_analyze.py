@@ -5,7 +5,7 @@ How it works:
   1. Load up to 100 posts that are not analyzed yet (ai_analyzed = false, posted in the last 50 days).
      If there are none, we are done.
   2. Give them to 8 workers. Each worker takes one post at a time, asks Gemini once
-     (90 second timeout), and writes the answer to the database right away.
+     (gemini_prompt.ask_gemini, 90 second timeout), and writes the answer to the database right away.
      If anything goes wrong, the post is recorded as a failure and the worker moves on.
   3. On the 10th failure we stop: posts not started yet are cancelled, posts already
      running are allowed to finish, then we raise an error listing every failure.
@@ -13,54 +13,34 @@ How it works:
 
 Failed posts stay ai_analyzed = false, so the next batch (or next run) tries them again.
 
+This file owns the database and the thread pool. Everything about Gemini is in gemini_prompt.py.
+
 Run from the repo root:
   python app/ai_analyze_service_mutithread/ai_analyze.py
 
 Needs GEMINI_API_KEY in .env (loaded by Blueprint_db).
 """
 
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
-from zoneinfo import ZoneInfo
 
-from google import genai
-from google.genai import types
 from sqlalchemy import select
 
 # Make the repo root importable when this file is run directly.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from Blueprint_db import InstagramPosts, SessionLocal  # noqa: E402  (also loads .env)
+# Blueprint_db must be imported first: it loads .env, and gemini_prompt needs GEMINI_API_KEY on import.
+from Blueprint_db import InstagramPosts, SessionLocal  # noqa: E402
 
-from app.ai_analyze_service_mutithread.gemini_prompt import (  # noqa: E402
-    SYSTEM_INSTRUCTION,
-    PostAnalysisAI,
-    ai_to_db_update_values,
-    build_user_prompt,
-    format_ai_terminal_summary,
-    image_urls_from_post,
-    parse_response,
-    resolve_main_image_url,
-)
+from app.ai_analyze_service_mutithread.gemini_prompt import ask_gemini  # noqa: E402
 
-MODEL = "gemini-2.5-flash"
 WORKERS = 8
 BATCH_SIZE = 100
 MAX_FAILURES = 10
-GEMINI_TIMEOUT_SECONDS = 90
-IMAGE_TIMEOUT_SECONDS = 30
 RECENT_DAYS = 50
-TIMEZONE = ZoneInfo("America/Los_Angeles")
-
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-)
 
 
 def load_unanalyzed_posts(limit: int) -> list[dict]:
@@ -111,110 +91,38 @@ def row_to_post(row: InstagramPosts) -> dict:
     }
 
 
-def download_image(url: str) -> tuple[bytes, str] | None:
-    """Return (bytes, mime_type), or None if the download fails."""
-    try:
-        request = Request(url, headers={"User-Agent": USER_AGENT})
-        with urlopen(request, timeout=IMAGE_TIMEOUT_SECONDS) as response:
-            data = response.read()
-            mime_type = response.headers.get_content_type()
-    except Exception:
-        return None
-    if not mime_type.startswith("image/"):
-        mime_type = "image/jpeg"
-    return data, mime_type
-
-
-def ask_gemini(client: genai.Client, post: dict) -> PostAnalysisAI:
-    """Send one post (text + images) to Gemini once and return the validated answer."""
-    # 1. Download the post's images. Skip any that fail.
-    image_urls = image_urls_from_post(post)
-    image_parts = []
-    loaded_urls = []
-    failed_urls = []
-    for url in image_urls:
-        image = download_image(url)
-        if image is None:
-            failed_urls.append(url)
-            continue
-        data, mime_type = image
-        image_parts.append(types.Part.from_bytes(data=data, mime_type=mime_type))
-        loaded_urls.append(url)
-
-    # 2. Ask Gemini. Any error (timeout, 429, bad JSON, ...) is raised to the caller.
-    prompt = build_user_prompt(post, TIMEZONE, loaded_urls)
-    # Gemini gets the images first, then the text prompt.
-    contents = []
-    for image_part in image_parts:
-        contents.append(image_part)
-    contents.append(prompt)
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.2,
-            response_mime_type="application/json",
-        ),
-    )
-    ai = parse_response(response.text)
-
-    # 3. Pick the main image: it must be one of the images we actually sent.
-    #    If no image could be downloaded, fall back to the first image URL of the post
-    #    so the feed card still has a picture.
-    main_image_url, main_image_note = resolve_main_image_url(
-        ai.main_image_url, loaded_urls, shortcode_label=post["shortcode"]
-    )
-    if main_image_url is None and image_urls:
-        main_image_url = image_urls[0]
-
-    # 4. Keep a note of anything that went wrong along the way.
-    notes = []
-    if ai.raw_notes:
-        notes.append(ai.raw_notes.strip())
-    if main_image_note:
-        notes.append(main_image_note)
-    if failed_urls:
-        failed_messages = []
-        for url in failed_urls:
-            failed_messages.append(f"failed to fetch image: {url[:80]}…")
-        notes.append("Images: " + "; ".join(failed_messages))
-
-    raw_notes = None
-    if notes:
-        raw_notes = "\n".join(notes)
-
-    return ai.model_copy(update={
-        "gemini_model": MODEL,
-        "main_image_url": main_image_url,
-        "raw_notes": raw_notes,
-    })
-
-
-def save_to_db(post: dict, ai: PostAnalysisAI) -> None:
-    """Write the analysis onto the post's row. This also sets ai_analyzed = true."""
-    values = ai_to_db_update_values(ai, TIMEZONE)
-
+def save_to_db(post_id: int, values: dict) -> None:
+    """Write the column values onto the post's row. `values` always sets ai_analyzed = true."""
     with SessionLocal() as session:
-        row = session.get(InstagramPosts, post["id"])
+        row = session.get(InstagramPosts, post_id)
         for column, value in values.items():
             setattr(row, column, value)
         row.updated_at = datetime.now(timezone.utc)
         session.commit()
 
 
-def handle_post(client: genai.Client, post: dict) -> PostAnalysisAI:
-    """One worker job: analyze one post, then save it."""
-    ai = ask_gemini(client, post)
-    save_to_db(post, ai)
-    return ai
+def handle_post(post: dict) -> dict:
+    """One worker job: ask Gemini about one post, then save the answer."""
+    values = ask_gemini(post)
+    save_to_db(post["id"], values)
+    return values
+
+
+def summary_line(shortcode: str, values: dict) -> str:
+    """One line for the terminal describing what was saved for a post."""
+    if not values["is_event"]:
+        return f"  OK [{shortcode}] not an event: {values['post_description'][:100]}"
+
+    start = "no start time"
+    if values["event_start_at"] is not None:
+        start = values["event_start_at"].strftime("%Y-%m-%d %H:%M")
+    location = "no location"
+    if values["location"]:
+        location = values["location"]
+    return f'  OK [{shortcode}] event: "{values["event_title"]}" by {values["provider_name"]} | {start} | {location}'
 
 
 def main() -> None:
-    client = genai.Client(
-        api_key=os.environ["GEMINI_API_KEY"],
-        http_options=types.HttpOptions(api_version="v1beta", timeout=GEMINI_TIMEOUT_SECONDS * 1000),
-    )
     pool = ThreadPoolExecutor(max_workers=WORKERS)
     succeeded = 0
     failures = []  # list of (shortcode, error message)
@@ -231,7 +139,7 @@ def main() -> None:
         # `jobs` maps each submitted job back to its post, so we know which post finished.
         jobs = {}
         for post in posts:
-            job = pool.submit(handle_post, client, post)
+            job = pool.submit(handle_post, post)
             jobs[job] = post
 
         # Step 3: wait for the batch, handling each post as soon as it finishes.
@@ -240,9 +148,9 @@ def main() -> None:
                 continue
             post = jobs[job]
             try:
-                ai = job.result()
+                values = job.result()
                 succeeded += 1
-                print(format_ai_terminal_summary(post["shortcode"], ai))
+                print(summary_line(post["shortcode"], values))
             except Exception as error:
                 message = f"{type(error).__name__}: {error}"[:300]
                 failures.append((post["shortcode"], message))

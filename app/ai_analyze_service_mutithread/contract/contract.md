@@ -4,11 +4,11 @@ Each module is separate with others, so we should not depend on functions out of
 
 What the service does: read posts from db, send each one to Gemini, write the answer back to db. Keep it that simple.
 
-Code style: plain and top-to-bottom, so a person can read main() and understand the whole flow. Few functions, every function has input and output types marked (e.g. `def save_to_db(post: dict, ai: PostAnalysisAI) -> None`), no leading underscores, no shortcuts like list/dict comprehensions, generator expressions, `x if c else y` or `a or b` — write them as plain for loops and if statements, settings as constants at the top of the file, English comments.
+Code style: plain and top-to-bottom, so a person can read main() and understand the whole flow. Few functions, every function has input and output types marked (e.g. `def save_to_db(post: dict, ai: PostAnalysisAI) -> None`), no leading underscores, no shortcuts like list/dict comprehensions, generator expressions, `x if c else y` or `a or b` — write them as plain for loops and if statements, no defensive checks (isinstance, "in case it is a list") for data whose format we already know from our own code (db schema, scraper output, row_to_post), settings as constants at the top of the file, English comments.
 
 Files (keep it to these two):
-- gemini_prompt.py: what we ask Gemini and how we read the answer — system prompt, user prompt, response schema + validation, main image choice, answer → db column values. No I/O.
-- ai_analyze.py: db query, image download, Gemini call, thread pool, db write.
+- gemini_prompt.py: everything from "we have a post dict" to "we have column values to save" — the one shared Gemini client (created once at import), image download, system prompt + user prompt, Gemini call, parsing the answer, main image choice, answer → db column values. Entry point: ask_gemini(post) -> dict of column values.
+- ai_analyze.py: main + thread pool, load posts from db, row → post dict, handle_post (ask_gemini then save), save to db. It never touches Gemini directly.
 
 Env: only GEMINI_API_KEY, read from .env (Blueprint_db loads it). If it is missing, crash.
 Everything else is a constant in ai_analyze.py: model "gemini-2.5-flash", 8 workers, batch 100, max 10 failures, 90s Gemini timeout, last 50 days.
