@@ -84,3 +84,10 @@ class InstagramPosts(Base):
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+# Create missing tables (used to run on FastAPI startup in app/main.py).
+# Run from the repo root:  python Blueprint_db.py
+if __name__ == "__main__":
+    Base.metadata.create_all(bind=engine)
+    print("Tables created (existing tables are left unchanged).")

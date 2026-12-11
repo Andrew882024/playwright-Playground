@@ -1,1 +1,1 @@
-"""FOMO sync HTTP client and serialization. HTTP routes live in ``app.routes.fomo_sync``."""
+"""FOMO sync HTTP client and serialization. Run as a script: python app/fomo_sync/sync_service.py"""

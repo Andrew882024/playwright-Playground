@@ -1,18 +1,27 @@
-"""Serialize InstagramPosts rows and POST JSON batches to FOMO ingest URL."""
+"""Serialize InstagramPosts rows and POST JSON batches to FOMO ingest URL.
+
+Run from the repo root:  python app/fomo_sync/sync_service.py
+"""
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import func, select
 
-from Blueprint_db import InstagramPosts, SessionLocal
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from Blueprint_db import InstagramPosts, SessionLocal  # noqa: E402
 
 
 def _dt_iso(value: datetime | None) -> str | None:
@@ -323,3 +332,22 @@ def run_full_fomo_sync() -> FomoPushResult:
                 return err
 
     return FomoPushResult(success=True, rows_sent=rows_sent, batches=batch_count)
+
+
+def main() -> None:
+    ingest_url, _, _, _ = fomo_sync_settings()
+    print(f"FOMO ingest URL: {ingest_url}")
+
+    result = run_full_fomo_sync()
+    print(f"success={result.success} rows_sent={result.rows_sent} batches={result.batches}")
+
+    # Raise on failure so the process exits with code 1 and a calling script can stop.
+    if not result.success:
+        raise RuntimeError(
+            f"FOMO sync failed: error={result.error} "
+            f"failed_batch={result.failed_batch} http_status={result.http_status}"
+        )
+
+
+if __name__ == "__main__":
+    main()
