@@ -7,5 +7,16 @@ TARGET_URLS = [
     # "ucsdcenters","envisionucsd","dvcatucsd","ucsdasce","seventhcollegestudentcouncil","ttv.ucsd","rco.ucsd","animeclubatucsd","eighthcollegecouncil",
     # "netsatucsd","edssaatucsd","ucsdscerc",
 
-    "casaatucsd"
+    # "casaatucsd",
+    # "ucsdbadminton",
+    # "hkn.at.ucsd",
+    # "ucsdtriathlon",
+    # "tritonneurotech",
+    # "ieee.at.ucsd",
+    # "ucsdmsoc",
+    # "ucsdmbb",
+    # "ucsdtabletennis",
+    # "sixthreslife",
+    # "ucsdesports",
+    "ucsdbadminton",
 ]

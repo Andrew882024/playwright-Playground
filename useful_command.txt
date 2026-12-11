@@ -7,6 +7,6 @@ python app/add_our_own_s3_url/add_our_own_s3_url.py
 python app/fomo_sync/sync_service.py  
 
 
+python app/run_all.py
 
-uvicorn app.main:app --reload --port 8001  
 
