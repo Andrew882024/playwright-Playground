@@ -139,6 +139,7 @@ def _row_to_prompt_dict(row: InstagramPosts) -> dict[str, Any]:
         "duration_in_minutes": row.duration_in_minutes,
         "ai_analyzed": row.ai_analyzed,
         "event_start_at": iso(row.event_start_at),
+        "is_duplicated": row.is_duplicated,
     }
 
 
@@ -162,6 +163,9 @@ Rules:
 - Posts that are clearly different events at the same clock time go in no group (omit them).
 - Groups must be disjoint: each post id appears in at most one group.
 - If two posts are not duplicates, do not put them in the same group.
+- Each post has is_duplicated: null = not decided yet; false = already published as the
+  canonical post of its event; true = already marked as a duplicate. Earlier decisions are final.
+- If a group contains a post whose is_duplicated is false, use that post as canonical_id.
 """
 
 
@@ -206,13 +210,21 @@ def _apply_dedup_updates(
 ) -> dict[str, int] | None:
     """Return counts; mutates rows in session (caller commits).
 
-    Posts in a valid duplicate group get ``is_duplicated=True`` except ``canonical_id`` (False).
-    All other posts in the bucket get ``is_duplicated=False``.
+    Only rows whose is_duplicated is null get a value; true/false already written is final.
+    For each valid duplicate group from the model:
+      - group has an existing false row  -> new rows become true (the existing false stays canonical)
+      - group has existing true rows but no false -> new rows become true (prefer missing over duplicate)
+      - group has only new rows -> the model's canonical_id becomes false, the others true
+    New rows that are in no group become false.
     Returns None if the model output is inconsistent (overlapping groups).
     """
     id_set = {r.id for r in rows}
+    rows_by_id: dict[int, InstagramPosts] = {}
+    for row in rows:
+        rows_by_id[row.id] = row
+
     seen_in_groups: set[int] = set()
-    duplicate_true: set[int] = set()
+    decisions: dict[int, bool] = {}  # new row id -> value to write
 
     for g in parsed.groups:
         members = list(dict.fromkeys(g.member_ids))
@@ -236,16 +248,50 @@ def _apply_dedup_updates(
             )
             return None
         seen_in_groups.update(members)
+
+        existing_false: list[int] = []
+        existing_true: list[int] = []
+        new_ids: list[int] = []
         for m in members:
-            if m != g.canonical_id:
-                duplicate_true.add(m)
+            value = rows_by_id[m].is_duplicated
+            if value is False:
+                existing_false.append(m)
+            elif value is True:
+                existing_true.append(m)
+            else:
+                new_ids.append(m)
+
+        if len(existing_false) >= 2:
+            print(
+                f"Warning: model grouped already-published posts {existing_false}; left unchanged",
+                file=sys.stderr,
+            )
+        if existing_false and g.canonical_id in new_ids:
+            print(
+                f"Note: model picked new post {g.canonical_id} as canonical; "
+                f"keeping published post {existing_false[0]}",
+                file=sys.stderr,
+            )
+
+        if existing_false or existing_true:
+            for m in new_ids:
+                decisions[m] = True
+        else:
+            for m in new_ids:
+                if m == g.canonical_id:
+                    decisions[m] = False
+                else:
+                    decisions[m] = True
 
     updated = 0
     for row in rows:
-        want = row.id in duplicate_true
-        if row.is_duplicated != want:
-            row.is_duplicated = want
-            updated += 1
+        if row.is_duplicated is not None:
+            continue  # already decided: never change
+        if row.id in decisions:
+            row.is_duplicated = decisions[row.id]
+        else:
+            row.is_duplicated = False  # in no group: a different event at the same time
+        updated += 1
     return {"rows_touched": updated, "bucket_size": len(rows)}
 
 
