@@ -7,8 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
@@ -16,8 +15,6 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from Blueprint_db import InstagramPosts, SessionLocal  # noqa: E402
-
-_UQ = "uq_instagram_posts_profile_username_post_shortcode"
 
 
 def known_shortcodes_for_profile(profile_username: str) -> set[str]:
@@ -118,13 +115,15 @@ def _row_values(profile_username: str, p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def upsert_posts_for_profile(profile_username: str, posts: list[dict[str, Any]]) -> int:
-    """Insert or update scrape columns for each post.
+def insert_new_posts_for_profile(profile_username: str, posts: list[dict[str, Any]]) -> int:
+    """Insert posts that are not in the DB yet; posts already stored are left untouched.
 
-    On conflict, refreshes caption/media metadata but does not set ``main_image_url`` (that
-    column is left null on insert and is not overwritten on update — use AI output to fill it).
+    A new row gets created_at = updated_at = the insert time (inserting counts as the first update).
+    Returns the number of rows inserted.
     """
     pn = profile_username.lstrip("@").strip()
+    # Read the stored shortcodes right before writing, so the check is up to date.
+    existing = known_shortcodes_for_profile(pn)
     n = 0
     with SessionLocal() as session:
         for p in posts:
@@ -134,22 +133,15 @@ def upsert_posts_for_profile(profile_username: str, posts: list[dict[str, Any]])
                 vals = _row_values(pn, p)
             except ValueError:
                 continue
-            stmt = insert(InstagramPosts).values(**vals)
-            ex = stmt.excluded
-            stmt = stmt.on_conflict_do_update(
-                constraint=_UQ,
-                set_={
-                    InstagramPosts.post_url: ex.post_url,
-                    InstagramPosts.post_title: ex.post_title,
-                    InstagramPosts.posted_unix_seconds: ex.posted_unix_seconds,
-                    InstagramPosts.posted_time: ex.posted_time,
-                    InstagramPosts.instagram_media_id: ex.instagram_media_id,
-                    InstagramPosts.caption: ex.caption,
-                    InstagramPosts.comments_json: ex.comments_json,
-                    InstagramPosts.additional_image_urls: ex.additional_image_urls,
-                },
-            )
-            session.execute(stmt)
+            # Skip posts we already have, and repeats of the same post inside this batch.
+            if vals["post_shortcode"] in existing:
+                continue
+            existing.add(vals["post_shortcode"])
+
+            now = datetime.now(timezone.utc)
+            vals["created_at"] = now
+            vals["updated_at"] = now
+            session.execute(insert(InstagramPosts).values(**vals))
             n += 1
         session.commit()
     return n

@@ -40,7 +40,7 @@ from translate_instagram_cookie_into_playwright_version import (  # noqa: E402
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from scrape_db import known_shortcodes_for_profile, upsert_posts_for_profile  # noqa: E402
+from scrape_db import insert_new_posts_for_profile, known_shortcodes_for_profile  # noqa: E402
 from tempdata import TARGET_URLS  # noqa: E402
 
 SCREENSHOT_DIR = PROJECT_ROOT / "test_Instagram"
@@ -732,7 +732,7 @@ def _scroll_profile_capture_and_upsert(
 
     urls, n_saved = finalize()
     bundle = structured_bundle_from_graphql_bodies(bodies_this_run, u)
-    n_upserted = upsert_posts_for_profile(u, bundle["posts"])
+    n_inserted = insert_new_posts_for_profile(u, bundle["posts"])
     organized_all = _organize_instagram_cdn_urls(urls)
     n_flat = len(organized_all["largest"]) + len(organized_all["other"])
     exit_note = (
@@ -741,7 +741,7 @@ def _scroll_profile_capture_and_upsert(
         else f", scrolls={MAX_PROFILE_SCROLLS} (no early exit)"
     )
     print(
-        f"  {u}: graphql bodies × {n_saved} → postgres rows upserted × {n_upserted}, "
+        f"  {u}: graphql bodies × {n_saved} → postgres rows inserted (new) × {n_inserted}, "
         f"posts in bundle × {len(bundle['posts'])}, cdn urls × {n_flat} "
         f"({len(organized_all['largest'])} largest / {len(organized_all['other'])} other)"
         f"{exit_note}"
