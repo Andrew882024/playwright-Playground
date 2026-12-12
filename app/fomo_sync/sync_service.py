@@ -1,4 +1,4 @@
-"""Serialize InstagramPosts rows and POST JSON batches to FOMO ingest URL.
+"""Push local instagram_posts changes to FOMO: only rows FOMO is missing or whose updated_at differs.
 
 Run from the repo root:  python app/fomo_sync/sync_service.py
 """
@@ -15,7 +15,7 @@ from typing import Any, Iterator
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -61,36 +61,6 @@ def instagram_post_row_to_dict(row: InstagramPosts) -> dict[str, Any]:
         "created_at": _dt_iso(row.created_at),
         "updated_at": _dt_iso(row.updated_at),
     }
-
-
-def count_instagram_posts() -> int:
-    with SessionLocal() as session:
-        n = session.scalar(select(func.count()).select_from(InstagramPosts))
-        return int(n or 0)
-
-
-def iter_instagram_post_orm_batches(
-    batch_size: int,
-) -> Iterator[tuple[int, list[InstagramPosts]]]:
-    """Keyset pagination by id — bounded memory for large tables (e.g.10k+ rows)."""
-    if batch_size <= 0:
-        batch_size = 250
-    last_id = 0
-    batch_index = 0
-    while True:
-        with SessionLocal() as session:
-            stmt = (
-                select(InstagramPosts)
-                .where(InstagramPosts.id > last_id)
-                .order_by(InstagramPosts.id.asc())
-                .limit(batch_size)
-            )
-            rows = list(session.scalars(stmt).all())
-        if not rows:
-            break
-        last_id = rows[-1].id
-        yield batch_index, rows
-        batch_index += 1
 
 
 def _chunks_from_list(
@@ -258,7 +228,7 @@ def push_instagram_posts_to_fomo(
     batch_size: int,
     timeout_seconds: float,
 ) -> FomoPushResult:
-    """POST pre-built row dicts in batches (loads all into memory — prefer run_full_fomo_sync for huge tables)."""
+    """POST pre-built row dicts in batches (loads all into memory — prefer run_changed_fomo_sync)."""
     if not url:
         return FomoPushResult(
             success=False,
@@ -294,8 +264,42 @@ def push_instagram_posts_to_fomo(
     return FomoPushResult(success=True, rows_sent=n, batches=batches_total)
 
 
-def run_full_fomo_sync() -> FomoPushResult:
-    """Stream instagram_posts from DB in id-ordered batches; POST each batch without holding the full table."""
+def changed_post_ids(client: httpx.Client, ingest_url: str, headers: dict[str, str]) -> list[int]:
+    """Local ids whose post FOMO does not have, or whose updated_at differs from FOMO's.
+
+    FOMO matches posts by (profile_username, post_shortcode), so that pair is the key here too.
+    """
+    resp = client.get(ingest_url + "/manifest", headers=headers)
+    resp.raise_for_status()
+    remote_updated_at: dict[tuple[str, str], datetime | None] = {}
+    for r in resp.json()["rows"]:
+        value = r["updated_at"]
+        if value is not None:
+            value = datetime.fromisoformat(value)
+        remote_updated_at[(r["profile_username"], r["post_shortcode"])] = value
+
+    with SessionLocal() as session:
+        local_rows = session.execute(
+            select(
+                InstagramPosts.id,
+                InstagramPosts.profile_username,
+                InstagramPosts.post_shortcode,
+                InstagramPosts.updated_at,
+            ).order_by(InstagramPosts.id)
+        ).all()
+
+    ids: list[int] = []
+    for row_id, username, shortcode, updated_at in local_rows:
+        key = (username, shortcode)
+        if key not in remote_updated_at:
+            ids.append(row_id)
+        elif remote_updated_at[key] != updated_at:
+            ids.append(row_id)
+    return ids
+
+
+def run_changed_fomo_sync() -> FomoPushResult:
+    """Push only the rows FOMO is missing or that changed locally (updated_at differs)."""
     url, key, batch_size, timeout_s = fomo_sync_settings()
     if not url:
         return FomoPushResult(
@@ -305,19 +309,38 @@ def run_full_fomo_sync() -> FomoPushResult:
             error="FOMO_SYNC_URL is not set",
         )
 
-    total = count_instagram_posts()
-    if total == 0:
-        return FomoPushResult(success=True, rows_sent=0, batches=0)
-
-    batch_count = (total + batch_size - 1) // batch_size
     headers = _fomo_request_headers(key)
-
     timeout = httpx.Timeout(timeout_s, connect=min(30.0, timeout_s))
     rows_sent = 0
 
     with httpx.Client(timeout=timeout) as client:
-        for batch_index, orm_rows in iter_instagram_post_orm_batches(batch_size):
-            chunk = [instagram_post_row_to_dict(r) for r in orm_rows]
+        try:
+            ids = changed_post_ids(client, url, headers)
+        except httpx.HTTPError as e:
+            return FomoPushResult(
+                success=False,
+                rows_sent=0,
+                batches=0,
+                error=f"Could not read FOMO manifest: {e}",
+            )
+
+        total = len(ids)
+        print(f"Rows to push (new or changed): {total}")
+        if total == 0:
+            return FomoPushResult(success=True, rows_sent=0, batches=0)
+
+        batch_count = (total + batch_size - 1) // batch_size
+        for batch_index in range(batch_count):
+            chunk_ids = ids[batch_index * batch_size : (batch_index + 1) * batch_size]
+            with SessionLocal() as session:
+                orm_rows = session.scalars(
+                    select(InstagramPosts)
+                    .where(InstagramPosts.id.in_(chunk_ids))
+                    .order_by(InstagramPosts.id)
+                ).all()
+                chunk: list[dict[str, Any]] = []
+                for r in orm_rows:
+                    chunk.append(instagram_post_row_to_dict(r))
             rows_sent += len(chunk)
             err = _post_one_http_batch(
                 client,
@@ -338,7 +361,7 @@ def main() -> None:
     ingest_url, _, _, _ = fomo_sync_settings()
     print(f"FOMO ingest URL: {ingest_url}")
 
-    result = run_full_fomo_sync()
+    result = run_changed_fomo_sync()
     print(f"success={result.success} rows_sent={result.rows_sent} batches={result.batches}")
 
     # Raise on failure so the process exits with code 1 and a calling script can stop.
