@@ -28,14 +28,14 @@ STEPS: list[tuple[str, list[str]]] = [
     # --wait blocks until the Postgres healthcheck passes, so the next steps can connect.
     ("Start Postgres", ["docker", "compose", "up", "-d", "--wait"]),
     ("Create tables", [PYTHON, "Blueprint_db.py"]),
-    ("Align from FOMO", [PYTHON, "app/fomo_sync/align_from_fomo.py"]),
+    ("Align from FOMO", [PYTHON, "app/fomo_align/align_from_fomo.py"]),
     ("Scrape Instagram", [PYTHON, "app/instagram_scraper/sync_ins.py"]),
     ("AI analyze", [PYTHON, "app/ai_analyze_service_mutithread/ai_analyze.py"]),
     ("Deduplicate events", [PYTHON, "app/event_deduplication_module/deduplicate_events.py"]),
     ("S3 image backfill", [PYTHON, "app/add_our_own_s3_url/add_our_own_s3_url.py"]),
     ("Push changes to FOMO", [PYTHON, "app/fomo_sync/sync_service.py"]),
     # Pull the pushed rows back so new rows take FOMO's ids.
-    ("Align from FOMO (after push)", [PYTHON, "app/fomo_sync/align_from_fomo.py"]),
+    ("Align from FOMO (after push)", [PYTHON, "app/fomo_align/align_from_fomo.py"]),
 ]
 
 

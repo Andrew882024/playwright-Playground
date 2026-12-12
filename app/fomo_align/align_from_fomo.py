@@ -1,6 +1,8 @@
 """Align the local instagram_posts table to FOMO. FOMO is the source of truth.
 
-Run from the repo root:  python app/fomo_sync/align_from_fomo.py
+Run from the repo root:  python app/fomo_align/align_from_fomo.py
+
+See contract/contract.md for the full rules.
 
 Direction is only FOMO -> local:
 - A local row is kept only if FOMO has the same (profile_username, post_shortcode)
@@ -15,12 +17,14 @@ so a network failure never leaves the local table half changed.
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+from dotenv import load_dotenv
 from sqlalchemy import delete, insert, select, text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +32,16 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from Blueprint_db import InstagramPosts, SessionLocal  # noqa: E402
-from app.fomo_sync.sync_service import _fomo_request_headers, fomo_sync_settings  # noqa: E402
+
+load_dotenv(REPO_ROOT / ".env")
+
+# Full FOMO ingest URL, e.g. http://localhost:8002/sync/instagram-posts
+FOMO_SYNC_URL = os.environ["FOMO_SYNC_URL"].strip().rstrip("/")
+FOMO_SYNC_API_KEY = os.environ["FOMO_SYNC_API_KEY"].strip()
+MANIFEST_URL = FOMO_SYNC_URL + "/manifest"
+FETCH_URL = FOMO_SYNC_URL + "/fetch"
+HEADERS = {"Authorization": f"Bearer {FOMO_SYNC_API_KEY}"}
+TIMEOUT_SECONDS = 300
 
 # Must not exceed MAX_FETCH_IDS on the FOMO side.
 FETCH_IDS_PER_REQUEST = 50
@@ -44,17 +57,11 @@ def parse_datetime(value: str | None) -> datetime | None:
 
 
 def main() -> None:
-    ingest_url, api_key, _, timeout_s = fomo_sync_settings()
-    if not ingest_url:
-        raise RuntimeError("FOMO_SYNC_URL is not set")
-    manifest_url = ingest_url + "/manifest"
-    fetch_url = ingest_url + "/fetch"
-    headers = _fomo_request_headers(api_key)
-    print(f"FOMO: {ingest_url}")
+    print(f"FOMO: {FOMO_SYNC_URL}")
 
     # Step 1: FOMO's manifest -> (profile_username, post_shortcode) -> (id, updated_at).
-    with httpx.Client(timeout=timeout_s) as client:
-        resp = client.get(manifest_url, headers=headers)
+    with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
+        resp = client.get(MANIFEST_URL, headers=HEADERS)
         resp.raise_for_status()
         remote_rows = resp.json()["rows"]
 
@@ -107,10 +114,10 @@ def main() -> None:
 
     # Step 4: download every row to pull before touching the local table.
     pulled_rows: list[dict[str, Any]] = []
-    with httpx.Client(timeout=timeout_s) as client:
+    with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
         for start in range(0, len(pull_ids), FETCH_IDS_PER_REQUEST):
             chunk = pull_ids[start : start + FETCH_IDS_PER_REQUEST]
-            resp = client.post(fetch_url, headers=headers, json={"ids": chunk})
+            resp = client.post(FETCH_URL, headers=HEADERS, json={"ids": chunk})
             resp.raise_for_status()
             rows = resp.json()["rows"]
             if len(rows) != len(chunk):
