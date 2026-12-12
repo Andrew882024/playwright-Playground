@@ -2,9 +2,13 @@
 
 Run from the repo root:  python app/run_all.py
 
-Steps (same order as useful_command.txt):
-  start Postgres -> create tables -> scrape Instagram -> AI analyze
-  -> deduplicate events -> S3 image backfill -> FOMO sync
+Steps:
+  start Postgres -> create tables -> align from FOMO -> scrape Instagram -> AI analyze
+  -> deduplicate events -> S3 image backfill -> push changes to FOMO -> align from FOMO
+
+FOMO is the source of truth. The first align makes the local table match FOMO before any
+work starts (so already scraped/analyzed posts are skipped). The push sends only new or
+changed rows. The last align pulls those rows back so local ids match FOMO's ids.
 
 If a step fails, the pipeline stops there and reports which step failed.
 """
@@ -24,11 +28,14 @@ STEPS: list[tuple[str, list[str]]] = [
     # --wait blocks until the Postgres healthcheck passes, so the next steps can connect.
     ("Start Postgres", ["docker", "compose", "up", "-d", "--wait"]),
     ("Create tables", [PYTHON, "Blueprint_db.py"]),
+    ("Align from FOMO", [PYTHON, "app/fomo_sync/align_from_fomo.py"]),
     ("Scrape Instagram", [PYTHON, "app/instagram_scraper/sync_ins.py"]),
     ("AI analyze", [PYTHON, "app/ai_analyze_service_mutithread/ai_analyze.py"]),
     ("Deduplicate events", [PYTHON, "app/event_deduplication_module/deduplicate_events.py"]),
     ("S3 image backfill", [PYTHON, "app/add_our_own_s3_url/add_our_own_s3_url.py"]),
-    ("FOMO sync", [PYTHON, "app/fomo_sync/sync_service.py"]),
+    ("Push changes to FOMO", [PYTHON, "app/fomo_sync/sync_service.py"]),
+    # Pull the pushed rows back so new rows take FOMO's ids.
+    ("Align from FOMO (after push)", [PYTHON, "app/fomo_sync/align_from_fomo.py"]),
 ]
 
 
