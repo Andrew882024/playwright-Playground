@@ -1,10 +1,12 @@
 docker compose up -d
-python Blueprint_db.py 
-python app/instagram_scraper/sync_ins.py  
+python Blueprint_db.py
+python app/fomo_sync/align_from_fomo.py
+python app/instagram_scraper/sync_ins.py
 python app/ai_analyze_service_mutithread/ai_analyze.py
 python app/event_deduplication_module/deduplicate_events.py
 python app/add_our_own_s3_url/add_our_own_s3_url.py
-python app/fomo_sync/sync_service.py  
+python app/fomo_sync/sync_service.py
+python app/fomo_sync/align_from_fomo.py
 
 
 python app/run_all.py
